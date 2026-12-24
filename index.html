@@ -1,0 +1,979 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<!-- This policy also applies to every page shown in the sandboxed frames below.
+     frame-src stops a frame from ever navigating straight to an original site. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src https:; frame-src https://www.youtube-nocookie.com; form-action 'none'; base-uri 'none'">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>Proxy Reader</title>
+
+<script>
+/* ======================================================================
+   PROXY LIST: edit me. Tried from top to bottom. Checked 23 Dec 2026.
+
+   name       shown in the app
+   url        must be https. {url} = encoded address, {raw} = address as is
+   pagesOnly  true if it can only return web pages (no images or styles)
+   headers    optional extra request headers
+   note       shown in Settings
+
+   Public proxies come and go. Dead or key-only when checked, so left out:
+   codetabs, corsproxy.io, cors.lol, thingproxy, everyorigin, whateverorigin.
+   ====================================================================== */
+const PROXIES = [
+  { name: "cors.dev",
+    url: "https://proxy.cors.dev/?url={url}",
+    note: "No sign-up. Files up to 6 MB, 600 requests a minute." },
+
+  { name: "CORX",
+    url: "https://corx.envx.cn/fetch?url={url}&corx-key=corx_wurhkSx9Z5GkXBs85bu8iyqJ-963qATW",
+    note: "Uses the public key CORX publishes for everyone. It logs your IP address and each URL for 30 days, and may share cached pages between users. Terms: corx.envx.cn/terms" },
+
+  { name: "Jina Reader",
+    url: "https://r.jina.ai/{raw}",
+    pagesOnly: true,
+    headers: { "X-Return-Format": "html" },
+    note: "Pages only, 20 a minute. Loads the page in Jina's own browser first." },
+
+  { name: "AllOrigins",
+    url: "https://api.allorigins.win/raw?url={url}",
+    note: "Often down or slow in December 2026. Kept as a last resort." }
+];
+
+const TIMEOUT_MS = 10000;   // give up on a proxy after this long
+
+const SEARCH_ENGINES = {
+  "DuckDuckGo": "https://html.duckduckgo.com/html/?q={q}",
+  "Wikipedia":  "https://en.wikipedia.org/w/index.php?ns0=1&fulltext=1&search={q}"
+};
+/* ================= end of the part you are likely to edit ============= */
+</script>
+
+<style>
+:root{
+  color-scheme:light dark;
+  --bg:#e9edeb; --bar:#f7f9f8; --field:#fff; --ink:#15211e; --soft:#51625d;
+  --line:#c6d0cc; --accent:#0a665a; --on-accent:#fff; --tint:#d5e6e1;
+  --warn-bg:#fbedcf; --warn-ink:#563c04; --bad:#a32a1c;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+}
+@media (prefers-color-scheme:dark){:root{
+  --bg:#101715; --bar:#18211e; --field:#0d1412; --ink:#e4ece9; --soft:#9db0aa;
+  --line:#33413c; --accent:#67cdb9; --on-accent:#08201b; --tint:#213a34;
+  --warn-bg:#3a2d10; --warn-ink:#f4dca6; --bad:#ff9c8d;
+}}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{height:100%;margin:0}
+body{display:flex;flex-direction:column;height:100dvh;background:var(--bg);color:var(--ink);
+  font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow:hidden}
+button,input,select,textarea{font:inherit;color:inherit}
+button{cursor:pointer;border:1px solid var(--line);background:var(--bar);border-radius:7px;padding:8px 14px;min-height:40px}
+button:hover:not(:disabled){background:var(--tint)}
+button:disabled{opacity:.38;cursor:default}
+button.main{background:var(--accent);border-color:var(--accent);color:var(--on-accent);font-weight:600}
+button.main:hover{background:var(--accent);filter:brightness(1.1)}
+:focus-visible{outline:3px solid var(--accent);outline-offset:1px}
+a{color:var(--accent)}
+
+#top{background:var(--bar);border-bottom:1px solid var(--line);padding-top:env(safe-area-inset-top);flex:none}
+#tabs{display:flex;gap:3px;overflow-x:auto;padding:6px 8px 0;background:var(--bg);scrollbar-width:none}
+#tabs::-webkit-scrollbar{display:none}
+.tab{display:flex;flex:0 1 200px;min-width:112px;border-radius:8px 8px 0 0;color:var(--soft)}
+.tab.on{background:var(--bar);color:var(--ink)}
+.tab button{border:0;background:none;border-radius:8px 8px 0 0;min-height:38px}
+.tab .pick{flex:1;min-width:0;padding:6px 2px 6px 12px;text-align:left;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tab .x{flex:none;width:36px;padding:0;font-size:18px;line-height:1}
+#newtab{flex:none;border:0;background:none;width:42px;padding:0;font-size:22px;line-height:1;min-height:38px}
+
+#bar{display:grid;gap:6px 8px;padding:8px;grid-template-columns:auto 1fr auto;grid-template-areas:"nav addr menu"}
+#nav{grid-area:nav;display:flex;gap:2px}
+#addr{grid-area:addr;display:flex;min-width:0;margin:0}
+#menu{grid-area:menu;display:flex;gap:6px}
+#clear{white-space:nowrap}
+.icon{width:40px;padding:0;border-color:transparent;background:none;display:grid;place-items:center}
+.icon svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+#url{flex:1;min-width:0;height:42px;padding:0 12px;border:1px solid var(--line);border-right:0;border-radius:7px 0 0 7px;background:var(--field);font-size:16px}
+#addr button{height:42px;border-radius:0 7px 7px 0}
+@media (max-width:640px){
+  #bar{grid-template-columns:1fr auto;grid-template-areas:"addr addr" "nav menu"}
+  #clear{font-size:14px;padding:8px 10px}
+}
+@media (max-width:360px){
+  #nav .icon,#menu .icon{width:32px}
+  #nav{gap:0}
+  #clear{padding:8px 6px}
+}
+/* Who can see this page: the path each request takes */
+#route{display:flex;align-items:center;gap:7px;padding:0 12px 8px;font:12.5px/1.4 var(--mono);color:var(--soft);min-width:0}
+#route b{font-weight:600;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+#route .via{color:var(--accent);flex:none;max-width:45%}
+#route .direct{color:var(--bad)}
+#route span{flex:none}
+#route .msg{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#prog{height:2px;overflow:hidden}
+#prog.on::before{content:"";display:block;height:100%;width:35%;background:var(--accent);animation:run 1.1s linear infinite}
+@keyframes run{from{transform:translateX(-100%)}to{transform:translateX(300%)}}
+@media (prefers-reduced-motion:reduce){#prog.on::before{animation:none;width:100%}}
+
+#banner{flex:none;display:flex;gap:10px;align-items:center;background:var(--warn-bg);color:var(--warn-ink);padding:6px 8px 6px 14px;font-size:14px}
+#banner p{flex:1;margin:0}
+#banner button{border:0;background:none;color:inherit}
+#views{flex:1;position:relative;min-height:0}
+.view{position:absolute;inset:0;overflow:auto}
+.view iframe{display:block;width:100%;height:100%;border:0;background:#fff}
+.view.yt{background:#000;display:grid;place-items:center}
+.view.yt iframe{background:#000;max-height:100%;height:auto;aspect-ratio:16/9;max-width:calc((100dvh - 150px)*16/9)}
+.view.yt.tall iframe{height:100%;width:auto;aspect-ratio:9/16;max-width:100%}
+
+.sheet{max-width:680px;margin:0 auto;padding:28px 20px 56px}
+.sheet h1{font-size:26px;line-height:1.2;margin:0 0 8px;letter-spacing:-.01em;text-wrap:balance}
+.sheet h2{font-size:17px;margin:28px 0 6px}
+.sheet p{margin:0 0 12px;max-width:62ch}
+.sheet ul{margin:0;padding-left:20px}
+.sheet li{margin:0 0 6px;max-width:60ch}
+.warn{background:var(--warn-bg);color:var(--warn-ink);border-radius:8px;padding:12px 16px;margin:18px 0}
+.warn p:last-child{margin:0}
+.btns{display:flex;flex-wrap:wrap;gap:8px;margin:18px 0}
+.tries{font:13px/1.6 var(--mono);list-style:none;padding:0!important;overflow-wrap:anywhere}
+.long{overflow-wrap:anywhere}
+
+dialog{border:1px solid var(--line);border-radius:12px;background:var(--bar);color:var(--ink);padding:0;width:min(640px,calc(100vw - 20px));max-height:calc(100dvh - 24px)}
+dialog::backdrop{background:rgb(0 0 0/.5)}
+dialog>div{padding:20px;overflow:auto}
+dialog h2{margin:0 0 10px;font-size:20px}
+dialog h3{margin:24px 0 8px;font-size:16px}
+dialog p{margin:0 0 10px}
+.small{font-size:14px;color:var(--soft)}
+.px{border-top:1px solid var(--line);padding:12px 0;display:grid;grid-template-columns:auto 1fr;gap:4px 10px}
+.px input[type=checkbox],.opt input{width:20px;height:20px;accent-color:var(--accent);margin:2px 0 0}
+.px .d{font-size:14px;color:var(--soft);overflow-wrap:anywhere}
+.px .row{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;align-items:center}
+.px .row button{padding:4px 12px;min-height:36px;font-size:14px}
+.opt{display:grid;grid-template-columns:auto 1fr;gap:10px;margin:0 0 12px}
+.f{display:block;margin:0 0 10px}
+.f span{display:block;font-size:14px;margin-bottom:3px}
+.f input,.f select,textarea{width:100%;min-height:42px;padding:8px 10px;border:1px solid var(--line);border-radius:7px;background:var(--field);font-size:16px}
+textarea{font:13px/1.5 var(--mono);height:150px}
+#toast{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom));transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:8px;font-size:15px;width:max-content;max-width:calc(100vw - 32px);z-index:9}
+</style>
+</head>
+<body>
+<header id="top">
+  <div id="tabs" aria-label="Tabs"></div>
+  <div id="bar">
+    <div id="nav">
+      <button class="icon" id="back" aria-label="Back" title="Back"><svg viewBox="0 0 24 24"><path d="M19 12H5m6-7-7 7 7 7"/></svg></button>
+      <button class="icon" id="fwd" aria-label="Forward" title="Forward"><svg viewBox="0 0 24 24"><path d="M5 12h14m-6-7 7 7-7 7"/></svg></button>
+      <button class="icon" id="reload" aria-label="Reload" title="Reload"><svg viewBox="0 0 24 24"><path id="reloadpath" d="M20 11a8 8 0 1 0-2.3 6.3M20 4v7h-7"/></svg></button>
+      <button class="icon" id="home" aria-label="Home" title="Home"><svg viewBox="0 0 24 24"><path d="m3 11 9-8 9 8M6 9v11h12V9"/></svg></button>
+    </div>
+    <form id="addr" autocomplete="off">
+      <input id="url" type="text" inputmode="url" aria-label="Web address or search" placeholder="Address or search" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go">
+      <button class="main">Go</button>
+    </form>
+    <div id="menu">
+      <button id="clear">Clear everything</button>
+      <button class="icon" id="settings" aria-label="Settings" title="Settings"><svg viewBox="0 0 24 24"><path d="M4 7h10m4 0h2M4 17h2m4 0h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg></button>
+    </div>
+  </div>
+  <div id="route" role="status"></div>
+  <div id="prog"></div>
+</header>
+<div id="banner" role="status" hidden><p></p><button aria-label="Dismiss">Dismiss</button></div>
+<main id="views"></main>
+<div id="toast" role="status" hidden></div>
+
+<dialog id="dlgYt" aria-labelledby="ytT"><div>
+  <h2 id="ytT">This video skips the proxy</h2>
+  <p>YouTube videos can't go through these proxies. The player loads straight from youtube-nocookie.com, so <strong>YouTube will see your IP address</strong>, the address of this site and what you watch.</p>
+  <p class="small">I'll ask once. "Clear everything" or reloading this site makes me ask again.</p>
+  <div class="btns"><button class="main" id="ytYes">Play from YouTube</button><button id="ytNo">Cancel</button></div>
+</div></dialog>
+
+<dialog id="dlgSet" aria-labelledby="setT"><div>
+  <h2 id="setT">Settings</h2>
+  <p class="small">Kept in memory only. Reloading this site resets them.</p>
+  <h3>Proxies</h3>
+  <p class="small">Tried from top to bottom. Whoever runs a proxy can read every page, address and search you send through it.</p>
+  <div id="pxList"></div>
+  <div class="btns"><button id="testAll">Test all</button><button id="showCode">Copy list as code</button></div>
+  <div id="codeBox" hidden><p class="small">To keep your list for good, paste this over the PROXIES list at the top of the HTML file.</p><textarea id="code" readonly aria-label="Proxy list as code"></textarea></div>
+  <h3>Add a proxy</h3>
+  <form id="pxAdd" autocomplete="off">
+    <label class="f"><span>Name</span><input id="pxName" maxlength="40" autocomplete="off"></label>
+    <label class="f"><span>Address, starting with https://. Put {url} where the page address goes.</span><input id="pxUrl" inputmode="url" autocapitalize="off" spellcheck="false" autocomplete="off" placeholder="https://proxy.example/?url={url}"></label>
+    <p id="pxErr" class="small" role="alert" style="color:var(--bad)"></p>
+    <button class="main">Add proxy</button>
+  </form>
+  <h3>Browsing</h3>
+  <label class="f"><span>Search with</span><select id="engine"></select></label>
+  <label class="opt"><input type="checkbox" id="optImg"><span>Load images</span></label>
+  <label class="opt"><input type="checkbox" id="optJs"><span>Run page scripts (risky)<br><span class="small">Off by default. Most sites still won't work, because scripts can't reach their servers. A hostile script could reveal your IP address, for example through WebRTC.</span></span></label>
+  <div class="btns"><button class="main" id="setClose">Done</button></div>
+</div></dialog>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const el = (tag, props, ...kids) => { const n = Object.assign(document.createElement(tag), props || {}); n.append(...kids); return n; };
+const cloneProxies = () => PROXIES.map(p => ({ on: true, ...p }));
+const defaults = () => ({ proxies: cloneProxies(), engine: Object.keys(SEARCH_ENGINES)[0], images: true, scripts: false });
+
+/* ---------- state: memory only, nothing is written to storage ---------- */
+let S = defaults(), tabs = [], cur = null, ytOk = false, nextId = 1;
+let cooling = new Map(), fails = new Map(), resCache = new Map(), resBytes = 0;
+
+/* ---------- addresses ---------- */
+const BAD_SCHEME = /^(javascript|data|file|ftp|about|blob|chrome|edge|view-source|mailto|tel|ws|wss):/i;
+function parseInput(s) {
+  s = s.trim();
+  if (!s) return null;
+  if (/^https?:\/\//i.test(s)) { try { return new URL(s).href; } catch { return search(s); } }
+  if (/^[^\s\/?#@]+\.[a-z][a-z0-9-]+\.?(:\d+)?([\/?#]|$)/i.test(s) || /^\d+(\.\d+){3}(:\d+)?([\/?#]|$)/.test(s)) {
+    try { return new URL("https://" + s).href; } catch {}
+  }
+  if (BAD_SCHEME.test(s) && !/\s/.test(s)) return { error: "Only http and https addresses work here." };
+  return search(s);
+}
+const search = q => SEARCH_ENGINES[S.engine].replace("{q}", () => encodeURIComponent(q));
+
+function isPrivateHost(h) {
+  h = h.toLowerCase().replace(/\.$/, "");
+  if (h.startsWith("[")) return /^\[(::|f[cd]|fe[89ab])/.test(h);
+  const m = h.match(/^(\d+)\.(\d+)\.\d+\.\d+$/);
+  if (m) { const a = +m[1], b = +m[2]; return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b > 15 && b < 32) || (a === 192 && b === 168); }
+  return !h.includes(".") || /\.(local|localhost|internal|lan|home\.arpa)$/.test(h);
+}
+/* Skip click-tracking hops used by search results */
+function unwrap(u) {
+  if (/(^|\.)duckduckgo\.com$/.test(u.hostname) && u.pathname === "/l/" && u.searchParams.get("uddg")) {
+    try { const t = new URL(u.searchParams.get("uddg")); if (/^https?:$/.test(t.protocol)) return t; } catch {}
+  }
+  return u;
+}
+/* YouTube link -> {embed, tall}. null if not YouTube, {site:true} for other YouTube pages */
+function youtube(href) {
+  let u; try { u = new URL(href); } catch { return null; }
+  const h = u.hostname.replace(/^(www|m|music)\./, ""), p = u.pathname.split("/").filter(Boolean);
+  let id = null;
+  if (h === "youtu.be") id = p[0];
+  else if (h === "youtube.com" || h === "youtube-nocookie.com") {
+    if (p[0] === "watch") id = u.searchParams.get("v");
+    else if (["shorts", "embed", "live", "v"].includes(p[0])) id = p[1];
+  } else return null;
+  const okId = /^[\w-]{11}$/.test(id || "") && id !== "videoseries" ? id : null;
+  const list = u.searchParams.get("list"), okList = /^[\w-]{10,64}$/.test(list || "") ? list : null;
+  if (!okId && !okList) return { site: true };
+  const e = new URL("https://www.youtube-nocookie.com/embed/" + (okId || "videoseries"));
+  if (okList) e.searchParams.set("list", okList);
+  const t = (u.searchParams.get("t") || u.searchParams.get("start") || "").match(/^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s?)?$/);
+  const sec = t ? (+t[1] || 0) * 3600 + (+t[2] || 0) * 60 + (+t[3] || 0) : 0;
+  if (sec) e.searchParams.set("start", sec);
+  return { embed: e.href, tall: p[0] === "shorts", label: okId ? "YouTube video" : "YouTube playlist" };
+}
+
+/* ---------- fetching through the proxies ---------- */
+const buildProxyUrl = (p, u) => p.url.replace(/\{(url|raw)\}/g, (_, k) => k === "url" ? encodeURIComponent(u) : u);
+const isCooling = p => (cooling.get(p.url) || 0) > Date.now();
+const abortErr = () => new DOMException("Stopped", "AbortError");
+
+async function fetchOne(p, url, signal) {
+  const ac = new AbortController(); let late = false;
+  const stop = () => ac.abort();
+  if (signal.aborted) throw abortErr();
+  signal.addEventListener("abort", stop);
+  const timer = setTimeout(() => { late = true; ac.abort(); }, TIMEOUT_MS);
+  try {
+    const res = await fetch(buildProxyUrl(p, url), { signal: ac.signal, headers: p.headers || {}, credentials: "omit", referrerPolicy: "no-referrer", cache: "no-store" });
+    const fromSite = res.headers.get("x-cors-source") === "upstream";
+    if (res.status === 429 && !fromSite) {
+      const wait = Math.min(300, Math.max(15, parseInt(res.headers.get("retry-after")) || 60));
+      cooling.set(p.url, Date.now() + wait * 1000);
+      throw new Error("rate limited, resting it for " + wait + " s");
+    }
+    const buf = await res.arrayBuffer();
+    const type = p.pagesOnly ? "text/html; charset=utf-8" : (res.headers.get("content-type") || "");
+    fails.delete(p.url);
+    const code = res.headers.get("x-cors-error");
+    if (res.ok && !buf.byteLength) throw new Error("empty answer");
+    return { status: res.status, ok: res.ok, buf, type, fromSite, code };
+  } catch (e) {
+    if (signal.aborted) throw abortErr();
+    if (late || e.name === "TypeError") {
+      const n = (fails.get(p.url) || 0) + 1; fails.set(p.url, n);
+      if (n >= 3) cooling.set(p.url, Date.now() + 60000);
+      throw new Error(late ? "timed out after " + TIMEOUT_MS / 1000 + " s" : "no usable answer (down, blocked or refused)");
+    }
+    throw e;
+  } finally { clearTimeout(timer); signal.removeEventListener("abort", stop); }
+}
+
+async function fetchVia(url, kind, signal, o = {}) {
+  const tries = []; let soft = null;
+  let list = S.proxies.filter(p => p.on && !(p.pagesOnly && kind !== "page"));
+  if (o.skip) { const i = list.findIndex(p => p.url === o.skip); if (i >= 0) list = list.slice(i + 1).concat(list.slice(0, i)); }
+  const ready = list.filter(p => !isCooling(p));
+  list = kind === "res" ? ready.slice(0, 2) : ready.concat(list.filter(isCooling));
+  for (const p of list) {
+    o.onTry && o.onTry(p, tries);
+    let r;
+    try { r = await fetchOne(p, url, signal); }
+    catch (e) { if (signal.aborted) throw abortErr(); tries.push({ name: p.name, why: e.message }); continue; }
+    r.proxy = p; r.tries = tries;
+    if (r.ok) return r;
+    if (kind !== "res" && r.fromSite && (r.status === 404 || r.status === 410)) return r;
+    tries.push({ name: p.name, why: "HTTP " + r.status + (r.code ? " (" + r.code + ")" : r.fromSite ? " from the site itself" : "") });
+    if (!r.code && /html/i.test(r.type) && r.buf.byteLength > 200 && (!soft || (r.fromSite && !soft.fromSite))) soft = r;
+  }
+  if (soft && kind !== "res") return soft;
+  throw Object.assign(new Error("All proxies failed"), { tries });
+}
+
+let running = 0; const waiting = [];
+async function slot(fn) {
+  if (running >= 6) await new Promise(r => waiting.push(r));
+  running++;
+  try { return await fn(); } finally { running--; const n = waiting.shift(); n && n(); }
+}
+async function fetchRes(url, signal) {
+  if (resCache.has(url)) return resCache.get(url);
+  const r = await slot(() => { if (signal.aborted) throw abortErr(); return fetchVia(url, "res", signal); });
+  remember(url, r);
+  return r;
+}
+function remember(url, r) {
+  if (r.buf.byteLength > 8e6 || resCache.has(url)) return;
+  resCache.set(url, { buf: r.buf, type: r.type }); resBytes += r.buf.byteLength;
+  for (const [k, v] of resCache) { if (resBytes < 5e7) break; resCache.delete(k); resBytes -= v.buf.byteLength; }
+}
+function decode(buf, type) {
+  let cs = (/charset=["']?([\w-]+)/i.exec(type) || [])[1];
+  if (!cs) {
+    const head = new TextDecoder("latin1").decode(buf.slice(0, 2048));
+    cs = (/<meta[^>]+charset=["']?([\w-]+)/i.exec(head) || /^@charset "([\w-]+)"/i.exec(head) || [])[1];
+  }
+  try { return new TextDecoder(cs || "utf-8").decode(buf); } catch { return new TextDecoder().decode(buf); }
+}
+
+/* ---------- blocked fields (also runs inside the page frame) ---------- */
+function isSecretField(n) {
+  const type = (n.getAttribute("type") || "").toLowerCase();
+  if (type === "password") return true;
+  if (/^(hidden|submit|button|image|reset|checkbox|radio|search|range|color)$/.test(type)) return false;
+  const s = ["autocomplete", "name", "id", "placeholder", "aria-label"].map(a => n.getAttribute(a) || "").join(" ")
+    .replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[^A-Za-z0-9]+/g, " ").toLowerCase();
+  return /\bcc ?(num|name|exp|csc|cvv|cvc|type|given|family)|\bcard ?(num|no\b|holder|exp|code|cvv|cvc)|\b(credit|debit) ?card ?(num|no\b)|\bcvv2?\b|\bcvc2?\b|\bcsc\b|\bsecurity ?code|\biban\b|\baccount ?(num|no\b)|\brouting ?(num|no\b)|\bsort ?code|\bexpiry|\bexpiration ?(date|month|year)|passw|\bpasscode|\bpassphrase|\bpin ?(code|num)|\bone ?time ?code|\botp\b|\bssn\b|\bsocial ?security/.test(s);
+}
+function blockField(n) {
+  n.setAttribute("disabled", ""); n.removeAttribute("name"); n.removeAttribute("value"); n.removeAttribute("required");
+  if (n.localName === "input") n.setAttribute("type", "text");
+  n.setAttribute("placeholder", "Blocked: the proxy could read this");
+  n.setAttribute("title", "Password and payment fields are blocked in Proxy Reader");
+  n.setAttribute("data-pr-secret", "");
+}
+
+/* ---------- styles ---------- */
+const URL_RE = /url\(\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|([^)"'\s]*))\s*\)/gi;
+/* Each url() becomes a variable. The page helper fills in only the ones the page really uses. */
+function rewriteCss(css, base, pg) {
+  return css.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/@charset[^;]*;/gi, "").replace(/@import[^;{}]*;/gi, "").replace(/@namespace[^;{}]*;/gi, "")
+    .replace(/@font-face\s*\{[^}]*\}/gi, m => /url\(\s*["']?(?!data:)/i.test(m) ? "" : m)
+    .replace(URL_RE, (m, a, b, c) => {
+      const raw = (a ?? b ?? c ?? "").trim();
+      if (!raw || raw[0] === "#" || /^data:/i.test(raw)) return m;
+      const abs = resolve(raw.replace(/\\(.)/g, "$1"), base);
+      if (!abs) return 'url("data:,")';
+      let id = pg.cssIds.get(abs);
+      if (id === undefined) { id = pg.cssUrls.length; pg.cssUrls.push(abs); pg.cssIds.set(abs, id); }
+      return 'var(--pr' + id + ',url("data:,pr' + id + '"))';
+    }).replace(/<\/(style)/gi, "<\\/$1");
+}
+async function cssWithImports(css, base, pg, signal, depth) {
+  const clean = css.replace(/\/\*[\s\S]*?\*\//g, " "), jobs = [];
+  if (depth < 3) for (const m of clean.matchAll(/@import\s+(?:url\(\s*["']?([^"')]+)["']?\s*\)|"([^"]+)"|'([^']+)')([^;]*);/gi)) {
+    const u = resolve(m[1] || m[2] || m[3], base);
+    if (!u || pg.imports++ > 12) continue;
+    const layer = /\blayer(?:\(([^)]*)\))?/i.exec(m[4]);
+    const media = m[4].replace(/\blayer(\([^)]*\))?/i, "").replace(/\bsupports\((?:[^()]|\([^)]*\))*\)/i, "").trim();
+    jobs.push(loadCss(u, pg, signal, depth + 1).then(t => {
+      if (layer) t = "@layer " + (layer[1] || "") + "{" + t + "}";
+      return media ? "@media " + media + "{" + t + "}" : t;
+    }).catch(() => ""));
+  }
+  return (await Promise.all(jobs)).join("\n") + rewriteCss(clean, base, pg);
+}
+async function loadCss(url, pg, signal, depth = 0) {
+  const r = await fetchRes(url, signal);
+  if (/html/i.test(r.type)) throw new Error("not a stylesheet");
+  return cssWithImports(decode(r.buf, r.type), url, pg, signal, depth);
+}
+
+/* ---------- rewriting a page ---------- */
+function resolve(u, base) {
+  try { const x = new URL(String(u).trim(), base); x.username = x.password = ""; return /^https?:$/.test(x.protocol) ? x.href : null; } catch { return null; }
+}
+const noHash = u => u.split("#")[0];
+const esc = s => s.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const LAZY = ["data-src", "data-lazy-src", "data-original", "data-lazy"], LAZYSET = ["data-srcset", "data-lazy-srcset"];
+
+function fromSrcset(s) {
+  const c = [...String(s || "").matchAll(/(\S*[^,\s])(?:\s+([\d.]+)([wx]))?\s*(?:,|$)/g)].map(m => ({ u: m[1], n: +m[2] || 1, k: m[3] }));
+  if (!c.length) return null;
+  c.sort((a, b) => a.n - b.n);
+  return (c.find(x => x.n >= (x.k === "w" ? 800 : 1)) || c[c.length - 1]).u;
+}
+function pickImg(n, base) {
+  const first = l => l.map(a => n.getAttribute(a)).find(Boolean);
+  const src = n.getAttribute("src");
+  let u = first(LAZY) || fromSrcset(first(LAZYSET)) || (src && !/^data:/i.test(src) ? src : null) || fromSrcset(n.getAttribute("srcset"));
+  if (!u && n.parentElement && n.parentElement.localName === "picture")
+    for (const s of n.parentElement.querySelectorAll("source")) { u = fromSrcset(s.getAttribute("srcset") || s.getAttribute("data-srcset")); if (u) break; }
+  return u ? resolve(u, base) : null;
+}
+function card(d, text, href) {
+  const n = d.createElement("div");
+  n.setAttribute("style", "all:initial;display:block;font:15px/1.4 system-ui,sans-serif;background:#eef2f0;color:#15211e;border:1px solid #b9c5c0;border-radius:6px;padding:12px 14px;margin:8px 0;overflow-wrap:anywhere");
+  const a = d.createElement(href ? "a" : "span");
+  a.textContent = text;
+  if (href) { a.setAttribute("href", href); a.setAttribute("style", "color:#0a665a;cursor:pointer;text-decoration:underline"); }
+  n.append(a); return n;
+}
+
+async function buildPage(html, url, signal) {
+  const d = new DOMParser().parseFromString(html, "text/html");
+  const nonce = [...crypto.getRandomValues(new Uint8Array(16))].map(x => x.toString(16).padStart(2, "0")).join("");
+  const pg = { cssUrls: [], cssIds: new Map(), imports: 0, late: new Map(), blocked: 0, title: d.title.trim() };
+  const text0 = (d.body ? d.body.textContent : "").length, hadScripts = d.querySelectorAll("script").length;
+
+  /* Proxies hide redirects. Trust the canonical link only if it is the same page
+     apart from http/https, www. or a trailing slash. */
+  const canon = resolve(d.querySelector("link[rel=canonical]")?.getAttribute("href") || "", url);
+  const same = u => noHash(u).replace(/^https?:\/\/(www\.)?/, "").replace(/\/(?=\?|$)/, "");
+  if (canon && same(canon) === same(url)) url = noHash(canon) + (url.includes("#") ? url.slice(url.indexOf("#")) : "");
+  const baseEl = d.querySelector("base[href]"), base = (baseEl && resolve(baseEl.getAttribute("href"), url)) || url;
+
+  /* Old frameset pages: list their frames as links */
+  if (d.body && d.body.localName === "frameset") {
+    const b = d.createElement("body");
+    for (const f of d.querySelectorAll("frame[src]")) { const u = resolve(f.getAttribute("src"), base); u && b.append(card(d, "Open frame: " + u, u)); }
+    d.body.replaceWith(b);
+  }
+  if (S.scripts) d.querySelectorAll("noscript").forEach(n => n.remove());
+  for (const n of [...d.querySelectorAll("noscript")]) {
+    const p = n.previousElementSibling, img = p && (p.localName === "img" ? p : p.querySelector("img"));
+    if (n.querySelector("img") && img && LAZY.concat(LAZYSET).some(a => img.hasAttribute(a))) n.remove();
+    else { n.querySelectorAll("meta").forEach(m => m.remove()); n.replaceWith(...n.childNodes); }
+  }
+  for (let i = 0, t; i < 200 && (t = d.querySelector("template")); i++)
+    t.hasAttribute("shadowrootmode") ? t.replaceWith(d.importNode(t.content, true)) : t.remove();
+
+  const refresh = [...d.querySelectorAll("meta[http-equiv]")].find(m => /^refresh$/i.test(m.getAttribute("http-equiv")));
+  if (refresh) {
+    const m = /^\s*(\d+)[^;,]*[;,]\s*(?:url\s*=\s*)?["']?([^"']+)/i.exec(refresh.getAttribute("content") || "");
+    if (m && +m[1] <= 5) pg.refresh = resolve(m[2], base);
+  }
+
+  const cssJobs = [], jsJobs = [];
+  for (const n of [...d.querySelectorAll("*")]) {
+    const tag = n.localName;
+    const src = n.getAttribute("src"), href = n.getAttribute("href") || n.getAttribute("xlink:href");
+    const onload = n.getAttribute("onload") || "";
+    for (const a of [...n.attributes])
+      if (/^on/i.test(a.name) || /^(srcdoc|ping|nonce|integrity|formaction|formmethod|background|poster|autofocus|manifest|crossorigin)$/i.test(a.name) || a.name.startsWith("data-pr-")) n.removeAttribute(a.name);
+    if (n.hasAttribute("style") && /url\(/i.test(n.getAttribute("style"))) n.setAttribute("style", rewriteCss(n.getAttribute("style"), base, pg));
+
+    switch (tag) {
+      case "script": {
+        const type = (n.getAttribute("type") || "").toLowerCase();
+        if (!S.scripts || (type && !/javascript|ecmascript|^module$/.test(type)) || jsJobs.length > 40) { n.remove(); break; }
+        const s = d.createElement("script"); s.setAttribute("nonce", nonce); if (type === "module") s.setAttribute("type", type);
+        n.replaceWith(s);
+        const put = t => { s.textContent = t.replace(/<\/(script)/gi, "<\\/$1"); }, u = src && resolve(src, base);
+        jsJobs.push(u ? fetchRes(u, signal).then(r => put(decode(r.buf, r.type))).catch(() => {}) : put(n.textContent));
+        break;
+      }
+      case "base": case "plaintext": case "param": case "track": n.remove(); break;
+      case "meta": if ((n.getAttribute("name") || "").toLowerCase() !== "color-scheme") n.remove(); break;
+      case "link": {
+        const rel = (n.getAttribute("rel") || "").toLowerCase().split(/\s+/), u = href && resolve(href, base);
+        const isCss = (rel.includes("stylesheet") && !rel.includes("alternate")) || (rel.includes("preload") && n.getAttribute("as") === "style" && /stylesheet/.test(onload));
+        if (!isCss || !u || cssJobs.length >= 30) { n.remove(); break; }
+        const s = d.createElement("style"), media = n.getAttribute("media");
+        if (media && !/media/.test(onload)) s.setAttribute("media", media);
+        s.setAttribute("data-pr-css", cssJobs.length); n.replaceWith(s);
+        cssJobs.push({ s, p: loadCss(u, pg, signal) });
+        break;
+      }
+      case "style": {
+        const t = n.textContent;
+        if (/@import/i.test(t)) { n.textContent = ""; n.setAttribute("data-pr-css", cssJobs.length); cssJobs.push({ s: n, p: cssWithImports(t, base, pg, signal, 0) }); }
+        else n.textContent = rewriteCss(t, base, pg);
+        break;
+      }
+      case "a": case "area": {
+        n.removeAttribute("xlink:href"); n.removeAttribute("download");
+        if (href === null) break;
+        const u = resolve(href, base);
+        n.setAttribute("href", "#");
+        if (/^\s*#/.test(href) || (u && u.includes("#") && noHash(u) === noHash(url))) n.setAttribute("data-pr-href", "#" + (href.split("#")[1] || ""));
+        else if (u) { n.setAttribute("data-pr-href", u); if (!n.getAttribute("title")) n.setAttribute("title", u); if (/^_blank$/i.test(n.getAttribute("target") || "")) n.setAttribute("data-pr-blank", ""); }
+        else n.setAttribute("data-pr-href", /^\s*(mailto|tel):/i.test(href) ? "x:contact" : "x:script");
+        n.removeAttribute("target");
+        break;
+      }
+      case "img": {
+        const w = n.getAttribute("width"), h = n.getAttribute("height"), u = pickImg(n, base);
+        for (const a of ["srcset", "sizes", ...LAZY, ...LAZYSET]) n.removeAttribute(a);
+        if ((w !== null && +w <= 1) || (h !== null && +h <= 1)) { n.remove(); break; }   // tracking pixel
+        if (u) { n.removeAttribute("src"); if (S.images) n.setAttribute("data-pr-src", u); }
+        else if (!/^data:image\//i.test(src || "")) n.removeAttribute("src");
+        break;
+      }
+      case "source": break;                                         // removed below, <img> reads them first
+      case "image": case "use": case "feImage": {
+        if (href && !/^(#|data:)/.test(href.trim())) {
+          n.removeAttribute("href"); n.removeAttribute("xlink:href");
+          const u = tag === "image" && resolve(href, base); if (u && S.images) n.setAttribute("data-pr-src", u);
+        }
+        break;
+      }
+      case "iframe": case "frame": case "embed": case "object": case "portal": case "fencedframe": {
+        const u = resolve(src || n.getAttribute("data-src") || n.getAttribute("data") || "", base), yt = u && noHash(u) !== noHash(base) && youtube(u);
+        if (!u || noHash(u) === noHash(base)) n.remove();
+        else if (yt && yt.embed) n.replaceWith(card(d, "▶ Play " + yt.label + " (loads from YouTube, not the proxy)", u));
+        else if (+n.getAttribute("width") === 1 || +n.getAttribute("height") === 1 || /display:\s*none/i.test(n.getAttribute("style") || "")) n.remove();
+        else n.replaceWith(card(d, "Open embedded content from " + new URL(u).hostname, u));
+        break;
+      }
+      case "video": case "audio": {
+        const u = resolve(src || n.querySelector("source[src]")?.getAttribute("src") || "", base);
+        n.replaceWith(card(d, (tag === "video" ? "Video" : "Audio") + " can't play here." + (u && /\.(mp4|webm|mp3|ogg|m4a|wav)(\?|$)/i.test(u) ? " Try fetching the file." : ""), /\.(mp4|webm|mp3|ogg|m4a|wav)(\?|$)/i.test(u || "") ? u : null));
+        break;
+      }
+      case "form": {
+        let m = (n.getAttribute("method") || "get").toLowerCase();
+        const u = resolve(n.getAttribute("action") || url, base) || url;
+        if (/(^|\.)duckduckgo\.com$/.test(new URL(u).hostname)) m = "get";       // its form also accepts GET
+        n.removeAttribute("action"); n.removeAttribute("target"); n.removeAttribute("method");
+        n.setAttribute("data-pr-action", u); n.setAttribute("data-pr-method", m);
+        break;
+      }
+      case "input": case "select": case "textarea":
+        if (tag === "input") {
+          const t = (n.getAttribute("type") || "").toLowerCase();
+          if (t === "file") n.setAttribute("disabled", "");
+          if (t === "image") { const u = src && resolve(src, base); n.removeAttribute("src"); if (u && S.images) n.setAttribute("data-pr-src", u); }
+        }
+        if (isSecretField(n)) { blockField(n); pg.blocked++; const f = n.closest("form"); f && f.setAttribute("data-pr-secretform", ""); }
+        break;
+      default: if (src !== null) n.removeAttribute("src");
+    }
+  }
+  /* cards inserted above still hold plain links */
+  for (const a of d.querySelectorAll("a[href]:not([data-pr-href])")) { a.setAttribute("data-pr-href", a.getAttribute("href")); a.setAttribute("href", "#"); }
+  d.querySelectorAll("source").forEach(s => s.remove());
+
+  /* Wait a little for styles and scripts; late styles are sent in afterwards */
+  let sealed = false;
+  const styles = cssJobs.map(({ s, p }, i) => p.then(t => { if (sealed) { pg.late.set(i, t); pg.onLate && pg.onLate(i); } else s.textContent = t; }).catch(() => {}));
+  await Promise.race([Promise.all(styles), new Promise(r => setTimeout(r, 5000))]);
+  await Promise.race([Promise.all(jsJobs), new Promise(r => setTimeout(r, 8000))]);
+  sealed = true;
+  if (signal.aborted) throw abortErr();
+
+  if (!S.scripts && hadScripts > 1 && d.body.textContent.replace(/\s+/g, " ").trim().length < 200 && !d.querySelector("[data-pr-src]"))
+    pg.needsJs = true;
+  pg.url = url; pg.nonce = nonce; pg.doc = d;
+  return pg;
+}
+
+/* The final document: our policy and helper go first, before anything from the site */
+function seal(pg) {
+  const d = pg.doc; delete pg.doc;
+  const csp = "default-src 'none'; script-src 'nonce-" + pg.nonce + "'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; form-action 'none'; base-uri 'none'";
+  const lead = '<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="' + csp + '"><meta name="referrer" content="no-referrer"><meta http-equiv="x-dns-prefetch-control" content="off">'
+    + '<style>img[data-pr-src]:not([alt]){min-width:1px;min-height:1px}</style>'
+    + '<script nonce="' + pg.nonce + '">' + isSecretField + "\n" + blockField + "\n(" + pageHelper + ")(" + JSON.stringify({ js: S.scripts }) + ")<\/script>";
+  const root = d.documentElement, attrs = [...root.attributes].map(a => " " + a.name + '="' + esc(a.value) + '"').join("");
+  pg.html = "<!DOCTYPE html><html" + attrs + "><head>" + lead + d.head.innerHTML + "</head>" + d.body.outerHTML + "</html>";
+}
+
+/* ---------- runs inside the sandboxed page. It can only talk to the reader above it ---------- */
+function pageHelper(cfg) {
+  const up = window.parent, post = (m, t) => up.postMessage(m, "*", t || []);
+  const attr = (n, a) => Element.prototype.getAttribute.call(n, a), has = (n, a) => Element.prototype.hasAttribute.call(n, a);
+  const got = new Map(), waits = new Map(), cssAsked = new Set();
+
+  function click(e) {
+    if (e.type === "auxclick" && e.button !== 1) return;
+    const a = e.target.closest && e.target.closest("[data-pr-href]"); if (!a) return;
+    e.preventDefault();
+    const u = attr(a, "data-pr-href");
+    if (u[0] === "#") jump(u.slice(1));
+    else if (u.startsWith("x:")) post({ t: "note", k: u.slice(2) });
+    else post({ t: "nav", url: u, blank: has(a, "data-pr-blank") || e.ctrlKey || e.metaKey || e.button === 1 });
+  }
+  addEventListener("click", click, true); addEventListener("auxclick", click, true);
+
+  function jump(id) {
+    let n = null; try { id = decodeURIComponent(id); } catch (_) {}
+    if (id) n = document.getElementById(id) || document.getElementsByName(id)[0];
+    if (n) n.scrollIntoView(); else if (!id || id === "top") scrollTo(0, 0);
+  }
+
+  addEventListener("submit", e => {
+    e.preventDefault(); e.stopImmediatePropagation();
+    const f = e.target;
+    if (has(f, "data-pr-secretform") || f.querySelector.call(f, "[data-pr-secret]")) return post({ t: "note", k: "secret" });
+    if (attr(f, "data-pr-method") !== "get") return post({ t: "note", k: "post" });
+    let d; try { d = new FormData(f, e.submitter); } catch (_) { d = new FormData(f); }
+    post({ t: "form", action: attr(f, "data-pr-action"), q: [...d].filter(x => typeof x[1] === "string") });
+  }, true);
+
+  function want(url, fn) {
+    if (got.has(url)) return fn(got.get(url));
+    if (waits.has(url)) return waits.get(url).push(fn);
+    waits.set(url, [fn]); post({ t: "res", url });
+  }
+  function loadImg(n) {
+    const u = attr(n, "data-pr-src"); if (!u) return;
+    n.removeAttribute("data-pr-src");
+    want(u, b => n.setAttribute(n.localName === "image" ? "href" : "src", b));
+  }
+  let io = null;
+  const seen = es => es.forEach(e => { if (e.isIntersecting) { io.unobserve(e.target); loadImg(e.target); } });
+  try { io = new IntersectionObserver(seen, { root: document, rootMargin: "600px" }); } catch (_) { io = new IntersectionObserver(seen); }
+
+  /* Ask only for background images that some element really uses */
+  function scanCss() {
+    const all = document.querySelectorAll("*"), n = Math.min(all.length, 2500);
+    for (let i = 0; i < n; i++) for (const ps of [null, "::before", "::after"]) {
+      const c = getComputedStyle(all[i], ps); if (c.display === "none") continue;
+      const s = c.backgroundImage + c.listStyleImage + (c.maskImage || c.webkitMaskImage || "") + c.content + (c.borderImageSource || "");
+      if (s.includes("data:,pr")) for (const m of s.matchAll(/data:,pr(\d+)/g))
+        if (!cssAsked.has(m[1]) && cssAsked.size < 60) { cssAsked.add(m[1]); post({ t: "cssres", id: +m[1] }); }
+    }
+  }
+  function guard(root) { root.querySelectorAll("input,select,textarea").forEach(n => { if (!has(n, "data-pr-secret") && isSecretField(n)) blockField(n); }); }
+
+  addEventListener("message", e => {
+    if (e.source !== up) return;
+    const m = e.data || {};
+    if (m.t === "res" || m.t === "cssres") {
+      const b = m.buf && URL.createObjectURL(new Blob([m.buf], { type: m.type }));
+      if (m.t === "cssres") { if (b) document.documentElement.style.setProperty("--pr" + m.id, 'url("' + b + '")'); return; }
+      const w = waits.get(m.url) || []; waits.delete(m.url);
+      if (b) { got.set(m.url, b); w.forEach(f => f(b)); }
+    } else if (m.t === "css") {
+      const s = document.querySelector('style[data-pr-css="' + m.i + '"]'); if (s) { s.textContent = m.text; setTimeout(scanCss, 100); }
+    } else if (m.t === "go") {
+      if (m.y) scrollTo(0, m.y); else if (m.hash) jump(m.hash);
+    }
+  });
+
+  let tick = 0;
+  addEventListener("scroll", () => { if (!tick) tick = setTimeout(() => { tick = 0; post({ t: "scroll", y: scrollY }); }, 200); }, { passive: true });
+  document.addEventListener("DOMContentLoaded", () => {
+    guard(document);
+    document.querySelectorAll("[data-pr-src]").forEach(n => io.observe(n));
+    if (cfg.js) new MutationObserver(l => l.forEach(r => r.addedNodes.forEach(n => { if (n.nodeType === 1) guard(n.parentNode || n); }))).observe(document.documentElement, { childList: true, subtree: true });
+    post({ t: "ready" }); setTimeout(scanCss, 50);
+  });
+}
+
+/* ---------- tabs and history ---------- */
+function newTab(url, show = true) {
+  const t = { id: nextId++, hist: [], i: -1, ctl: null, busy: "", view: el("div", { className: "view" }) };
+  t.view.hidden = true; $("views").append(t.view); tabs.push(t);
+  if (show) select(t);
+  commit(t, { kind: "home", url: "", title: "New tab" });
+  if (url) load(t, url);
+  return t;
+}
+function select(t) { cur = t; tabs.forEach(x => x.view.hidden = x !== t); paint(); }
+function closeTab(t) {
+  t.ctl && t.ctl.abort(); t.view.remove();
+  const i = tabs.indexOf(t); tabs.splice(i, 1);
+  if (!tabs.length) newTab(); else if (cur === t) select(tabs[Math.min(i, tabs.length - 1)]); else paint();
+}
+const entry = t => t.hist[t.i];
+function commit(t, e, replace) {
+  if (replace) t.hist[t.i] = e; else { t.hist.splice(t.i + 1); t.hist.push(e); t.i++; }
+  if (t.hist.length > 60) { t.hist.shift(); t.i--; }
+  t.hist.forEach((h, i) => { if (Math.abs(i - t.i) > 8) h.pg = null; });      // keep memory use down
+  show(t);
+}
+function step(t, n) {
+  if (!t.hist[t.i + n]) return;
+  t.ctl && t.ctl.abort(); t.busy = ""; t.i += n;
+  const e = entry(t);
+  if (e.kind === "page" && !e.pg) load(t, e.url, { replace: true }); else show(t);
+}
+
+async function load(t, href, o = {}) {
+  let u; try { u = unwrap(new URL(href)); } catch { return toast("That address isn't valid."); }
+  if (!/^https?:$/.test(u.protocol)) return toast("Only http and https addresses work here.");
+  u.username = u.password = ""; href = u.href;
+  t.ctl && t.ctl.abort(); const ctl = t.ctl = new AbortController(); t.busy = "";
+  const done = e => { if (t.ctl === ctl) { t.busy = ""; commit(t, { url: href, ...e }, o.replace); } };
+  const fail = (title, text, more) => done({ kind: "error", title, text, ...more });
+
+  const yt = youtube(href);
+  if (yt && yt.embed) {
+    if (!ytOk && !(await askYt())) { if (t.ctl === ctl) paint(); return; }
+    if (t.ctl !== ctl) return;
+    return done({ kind: "yt", title: yt.label, yt });
+  }
+  if (yt) return fail("YouTube's own pages don't work here", "YouTube is a web app that needs scripts. Paste a link to a video, Short or playlist instead and it will play in YouTube's player.");
+  if (isPrivateHost(u.hostname)) return fail("That address is on a private network", "Public proxies can't reach your own computer or home network.");
+  if (!S.proxies.some(p => p.on)) return fail("No proxy is switched on", "Turn one on in Settings.");
+
+  t.busy = "Starting"; paint();
+  const kind = /\.(png|jpe?g|gif|webp|avif|svg|ico|pdf|zip|gz|mp[34]|webm|ogg|m4a|wav|docx?|xlsx?|pptx?|epub|exe|dmg|apk)$/i.test(u.pathname) ? "file" : "page";
+  let r;
+  try {
+    r = await fetchVia(noHash(href), kind, ctl.signal, { skip: o.skip, onTry: (p, tries) => {
+      const last = tries[tries.length - 1];
+      if (t.ctl === ctl) { t.busy = (last ? last.name + ": " + last.why + ". " : "") + "Trying " + p.name; paint(); }
+    } });
+    if (t.ctl !== ctl) return;
+    t.busy = "Building the page from " + r.proxy.name; paint();
+    const type = r.type.split(";")[0].trim().toLowerCase(), meta = { proxy: r.proxy.name, proxyUrl: r.proxy.url };
+    const name = decodeURIComponentSafe(u.pathname.split("/").pop()) || u.hostname;
+    let html;
+    if (/^image\//.test(type)) {
+      remember(noHash(href), r);
+      html = '<title>' + esc(name) + '</title><body style="margin:0;display:grid;place-items:center;min-height:100vh"><img style="max-width:100%" alt="" src="' + esc(noHash(href)) + '">';
+    } else {
+      const looksHtml = /html/.test(type) || (!type && /^\s*<(!doctype|html|head|body)/i.test(decode(r.buf.slice(0, 500), "")));
+      if (looksHtml) html = decode(r.buf, r.type);
+      else if (/^text\/|json|xml|javascript/.test(type)) html = '<title>' + esc(name) + '</title><body><pre style="white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.5 monospace;margin:16px">' + esc(decode(r.buf, r.type));
+      else return done({ kind: "file", title: name, name: name.replace(/[^\w.\- ]+/g, "_"), file: r, ...meta });
+    }
+    if (/bots use DuckDuckGo too|anomaly-modal/i.test(html) || /<title>\s*(Just a moment\.\.\.|Client Challenge)/i.test(html))
+      return fail("This site wants to check you're human", u.hostname + " doesn't trust " + r.proxy.name + "'s shared address and is showing a puzzle. This reader can't pass those checks.", { ...meta, challenge: true });
+    const pg = await buildPage(html, href, ctl.signal);
+    if (t.ctl !== ctl) return;
+    if (pg.refresh && noHash(pg.refresh) !== noHash(href) && (o.hops || 0) < 5) return load(t, pg.refresh, { ...o, hops: (o.hops || 0) + 1 });
+    href = pg.url; seal(pg);
+    const notes = [];
+    if (!r.ok) notes.push("Answered with HTTP " + r.status + ", so this may be an error page.");
+    if (pg.blocked) notes.push("Password or payment fields are blocked. The proxy could read them.");
+    if (pg.needsJs) notes.push("This page looks nearly empty because it needs scripts. It probably won't work here.");
+    done({ kind: "page", title: pg.title || u.hostname, pg, banner: notes.join(" "), ...meta });
+  } catch (e) {
+    if (ctl.signal.aborted) return;
+    if (e.tries) fail("No proxy could load this page", "Public proxies fail often. Wait a minute and reload, or add another proxy in Settings.", { tries: e.tries });
+    else { console.error(e); fail("This page couldn't be displayed", "The page arrived, but the reader couldn't process it: " + e.message); }
+  }
+}
+const decodeURIComponentSafe = s => { try { return decodeURIComponent(s); } catch { return s; } };
+
+/* ---------- showing an entry ---------- */
+function show(t) {
+  const e = entry(t), v = t.view;
+  v.replaceChildren(); v.className = "view"; v.scrollTop = 0; t.frame = null;
+  if (t.fileUrl) { URL.revokeObjectURL(t.fileUrl); t.fileUrl = null; }
+  if (e.kind === "home") v.append(homeView());
+  else if (e.kind === "error") v.append(errorView(t, e));
+  else if (e.kind === "file") v.append(fileView(t, e));
+  else if (e.kind === "yt") {
+    if (!ytOk) { t.hist[t.i] = { kind: "home", url: "", title: "New tab" }; return show(t); }
+    const f = el("iframe", { title: e.title, allowFullscreen: true });
+    f.setAttribute("referrerpolicy", "strict-origin-when-cross-origin");
+    f.setAttribute("allow", "accelerometer; autoplay; encrypted-media; gyroscope; picture-in-picture; fullscreen");
+    f.src = e.yt.embed; v.classList.add("yt"); v.classList.toggle("tall", e.yt.tall); v.append(f);
+    if (location.protocol === "file:") e.banner = "YouTube needs a real web address. Opened as a local file, videos show Error 153. They should play once this is on GitHub Pages.";
+  } else {
+    if (!t.ctl || t.ctl.signal.aborted) t.ctl = new AbortController();
+    const f = el("iframe", { title: "Page: " + e.title });
+    f.setAttribute("sandbox", "allow-scripts allow-forms");         // no allow-same-origin, popups or top navigation
+    f.setAttribute("referrerpolicy", "no-referrer");
+    f.srcdoc = e.pg.html; t.frame = f; let loads = 0; v.append(f);
+    f.onload = () => { if (++loads > 1 && t.frame === f) { e.banner = "A script tried to leave the proxy, so the page was blocked. Turn off page scripts in Settings, then reload."; paint(); } };
+    e.pg.onLate = i => { if (t.frame === f && f.contentWindow) f.contentWindow.postMessage({ t: "css", i, text: e.pg.late.get(i) }, "*"); };
+  }
+  paint();
+}
+
+addEventListener("message", async ev => {
+  const t = tabs.find(x => x.frame && x.frame.contentWindow === ev.source), m = ev.data;
+  if (!t || !m || typeof m !== "object") return;
+  const e = entry(t), w = ev.source;
+  switch (m.t) {
+    case "ready":
+      for (const i of e.pg.late.keys()) e.pg.onLate(i);
+      w.postMessage({ t: "go", y: e.y || 0, hash: e.url.split("#")[1] || "" }, "*"); break;
+    case "scroll": e.y = +m.y || 0; break;
+    case "nav": if (typeof m.url === "string") m.blank ? newTab(m.url) : load(t, m.url); break;
+    case "form": {
+      const u = resolve(m.action, e.url); if (!u || !Array.isArray(m.q)) break;
+      if (m.q.some(([, v]) => isCardNumber(String(v)))) { toast("Not sent: that looks like a card number."); break; }
+      const x = new URL(u); x.search = new URLSearchParams(m.q.map(([k, v]) => [String(k), String(v)])); x.hash = "";
+      load(t, x.href); break;
+    }
+    case "note": toast({ secret: "Blocked: this form asks for a password or payment details, and the proxy could read them.", post: "This form can't be sent. Only simple search-style forms work.", contact: "Email and phone links are off here.", script: "That button needs page scripts, so it won't work here." }[m.k] || "That isn't supported."); break;
+    case "res": case "cssres": {
+      const url = m.t === "res" ? resolve(m.url, e.url) : e.pg.cssUrls[m.id]; if (!url || !S.images) break;
+      let out = { t: m.t, url: m.url, id: m.id };
+      try {
+        const r = await fetchRes(noHash(url), t.ctl.signal);
+        let type = r.type.split(";")[0].trim().toLowerCase();
+        if (!/^image\//.test(type)) type = /\.svg$/i.test(new URL(url).pathname) ? "image/svg+xml" : /^(|application\/octet-stream|binary\/octet-stream)$/.test(type) ? "image/png" : null;
+        if (type) { out.buf = r.buf.slice(0); out.type = type; }
+      } catch {}
+      if (t.frame && t.frame.contentWindow === w) w.postMessage(out, "*", out.buf ? [out.buf] : []);
+    }
+  }
+});
+function isCardNumber(v) {
+  const s = v.replace(/[ -]/g, ""); if (!/^[3-6]\d{12,18}$/.test(s)) return false;
+  let sum = 0; [...s].reverse().forEach((c, i) => { let n = +c; if (i % 2) { n *= 2; if (n > 9) n -= 9; } sum += n; });
+  return sum % 10 === 0;
+}
+
+function homeView() {
+  const li = a => a.map(x => el("li", {}, x));
+  return el("div", { className: "sheet" },
+    el("h1", {}, "Read web pages through a public proxy"),
+    el("p", {}, "Type an address or a search above. Best for articles, reference pages and simple sites."),
+    el("div", { className: "warn" },
+      el("p", {}, el("strong", {}, "The proxy operator can read what you load."), " That includes page addresses, searches and page contents, plus your IP address. They could also log or change it. Don't open anything private."),
+      el("p", {}, "This is not anonymous and not end-to-end encrypted, and it won't open every site.")),
+    el("h2", {}, "What won't work"),
+    el("ul", {}, ...li(["Logins, checkouts and anything behind an account. Password and payment fields are blocked.", "Web apps such as Gmail, Google Docs, maps, chat and most social media.", "Streaming sites such as Netflix, Spotify and Twitch, and most video that isn't YouTube.", "Sites that block proxies or show \"are you human\" checks. DuckDuckGo often does. You can switch search to Wikipedia in Settings.", "Forms that send data, custom fonts, large files and pages on your own network."])),
+    el("h2", {}, "What is kept"),
+    el("ul", {}, ...li(["Tabs, history and settings stay in this page's memory and are gone when you close or reload it. The reader sets no cookies.", "YouTube videos skip the proxy and load straight from YouTube. You'll be asked first.", "Your network or employer can still see that you use this site and which proxies it contacts."])));
+}
+const btn = (label, fn, main) => el("button", { onclick: fn, className: main ? "main" : "" }, label);
+function errorView(t, e) {
+  const b = el("div", { className: "btns" }), out = el("div", { className: "sheet" }, el("h1", {}, e.title), el("p", { className: "long" }, e.text));
+  if (e.tries && e.tries.length) out.append(el("ul", { className: "tries" }, ...e.tries.map(x => el("li", {}, x.name + ": " + x.why))));
+  if (e.tries) b.append(btn("Try again", () => load(t, e.url, { replace: true }), true));
+  if (e.challenge) {
+    let q = null; try { const u = new URL(e.url); if (/duckduckgo\.com$/.test(u.hostname)) q = u.searchParams.get("q"); } catch {}
+    if (q) b.append(btn("Search Wikipedia instead", () => load(t, SEARCH_ENGINES.Wikipedia.replace("{q}", () => encodeURIComponent(q))), true));
+  }
+  if (e.tries || e.challenge) {
+    b.append(btn("Open without the proxy", () => window.open(e.url, "_blank", "noopener,noreferrer")));
+    out.append(b, el("p", { className: "small" }, "Opening without the proxy uses a normal browser tab. The site will see your IP address, and your browser will keep it in its history."));
+  }
+  return out;
+}
+function fileView(t, e) {
+  t.fileUrl = URL.createObjectURL(new Blob([e.file.buf], { type: "application/octet-stream" }));
+  const kb = e.file.buf.byteLength / 1024;
+  return el("div", { className: "sheet" }, el("h1", { className: "long" }, e.name), el("p", {}, "This is a file, not a page. " + (kb > 1024 ? (kb / 1024).toFixed(1) + " MB" : Math.ceil(kb) + " KB") + ", fetched through " + e.proxy + "."),
+    el("p", {}, "The proxy could have changed it. Only open files you trust."),
+    el("div", { className: "btns" }, btn("Save file", () => el("a", { href: t.fileUrl, download: e.name }).click(), true)));
+}
+
+/* ---------- toolbar ---------- */
+function paint() {
+  if (!cur || !entry(cur)) return;
+  const e = entry(cur), busy = cur.busy;
+  $("tabs").replaceChildren(...tabs.map(t => {
+    const n = entry(t) ? entry(t).title : "New tab";
+    const p = el("button", { className: "pick", title: n, onclick: () => select(t) }, t.busy ? "Loading…" : n);
+    if (t === cur) p.setAttribute("aria-current", "true");
+    const x = el("button", { className: "x", onclick: () => closeTab(t) }, "×"); x.setAttribute("aria-label", "Close tab: " + n);
+    return el("div", { className: "tab" + (t === cur ? " on" : "") }, p, x);
+  }), Object.assign(el("button", { id: "newtab", title: "New tab", onclick: () => { newTab(); $("url").focus(); } }, "+"), { ariaLabel: "New tab" }));
+  if (document.activeElement !== $("url")) $("url").value = e.url;
+  $("back").disabled = cur.i <= 0; $("fwd").disabled = cur.i >= cur.hist.length - 1;
+  $("reload").disabled = !busy && e.kind === "home";
+  $("reload").title = busy ? "Stop" : "Reload"; $("reload").setAttribute("aria-label", $("reload").title);
+  $("reloadpath").setAttribute("d", busy ? "M6 6l12 12M18 6 6 18" : "M20 11a8 8 0 1 0-2.3 6.3M20 4v7h-7");
+  $("prog").className = busy ? "on" : "";
+  const r = $("route"), arrow = () => el("span", { ariaHidden: "true" }, "→"), host = () => { try { return new URL(e.url).hostname; } catch { return ""; } };
+  if (busy) r.replaceChildren(el("span", { className: "msg" }, busy + "…"));
+  else if (e.kind === "yt") r.replaceChildren(el("span", {}, "You"), arrow(), el("b", { className: "direct" }, "YouTube, no proxy"));
+  else if (e.proxy) r.replaceChildren(el("span", {}, "You"), arrow(), el("b", { className: "via", title: "Proxy in use. It can read this page." }, e.proxy), arrow(), el("b", {}, host()));
+  else { const n = S.proxies.find(p => p.on && !isCooling(p)); r.replaceChildren(el("span", { className: "msg" }, n ? "Next page goes through " + n.name : "No proxy ready")); }
+  $("banner").hidden = !e.banner || !!busy; $("banner").firstElementChild.textContent = e.banner || "";
+}
+let toastT; function toast(s) { const n = $("toast"); n.textContent = s; n.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => n.hidden = true, 4500); }
+
+$("addr").onsubmit = ev => {
+  ev.preventDefault(); const r = parseInput($("url").value);
+  if (!r) return; if (r.error) return toast(r.error);
+  $("url").blur(); load(cur, r); $("url").value = r;
+};
+$("url").onfocus = () => setTimeout(() => $("url").select(), 0);
+$("back").onclick = () => step(cur, -1);
+$("fwd").onclick = () => step(cur, 1);
+$("home").onclick = () => { cur.ctl && cur.ctl.abort(); cur.busy = ""; if (entry(cur).kind !== "home") commit(cur, { kind: "home", url: "", title: "New tab" }); else paint(); };
+$("reload").onclick = () => { const e = entry(cur); if (cur.busy) { cur.ctl.abort(); cur.busy = ""; paint(); } else if (e.kind === "yt") show(cur); else if (e.url) { for (const [k, v] of resCache) resBytes -= v.buf.byteLength; resCache.clear(); load(cur, e.url, { replace: true }); } };
+$("banner").lastElementChild.onclick = () => { entry(cur).banner = ""; paint(); };
+
+$("clear").onclick = () => {
+  tabs.forEach(t => { t.ctl && t.ctl.abort(); t.fileUrl && URL.revokeObjectURL(t.fileUrl); t.view.remove(); });
+  tabs = []; cur = null; ytOk = false; S = defaults();
+  cooling = new Map(); fails = new Map(); resCache = new Map(); resBytes = 0;
+  document.querySelectorAll("dialog input,dialog textarea").forEach(n => n.value = ""); $("codeBox").hidden = true; $("url").value = "";
+  newTab(); toast("Cleared tabs, history and settings here. Proxies may still have their own logs.");
+};
+
+function askYt() {
+  return new Promise(ok => {
+    const d = $("dlgYt"); let yes = false;
+    if (d.open) d.close();
+    $("ytYes").onclick = () => { yes = ytOk = true; d.close(); };
+    $("ytNo").onclick = () => d.close();
+    d.addEventListener("close", () => ok(yes), { once: true });
+    d.showModal();
+  });
+}
+
+/* ---------- settings ---------- */
+function drawProxies() {
+  $("pxList").replaceChildren(...S.proxies.map((p, i) => {
+    const res = el("span", { className: "small", role: "status" }, p.result || ""), box = el("input", { type: "checkbox", checked: p.on, onchange: () => { p.on = box.checked; paint(); } });
+    box.setAttribute("aria-label", "Use " + p.name);
+    const move = n => { S.proxies.splice(i, 1); S.proxies.splice(i + n, 0, p); drawProxies(); };
+    const upB = btn("Up", () => move(-1)), dn = btn("Down", () => move(1)); upB.disabled = !i; dn.disabled = i === S.proxies.length - 1;
+    p.el = res;
+    return el("div", { className: "px" }, box, el("div", {}, el("strong", {}, p.name), p.note ? el("div", { className: "d" }, p.note) : "", el("div", { className: "d", style: "font-family:var(--mono);font-size:12px" }, p.url),
+      el("div", { className: "row" }, btn("Test", () => testProxy(p)), upB, dn, btn("Remove", () => { S.proxies.splice(i, 1); drawProxies(); paint(); }), res)));
+  }));
+}
+async function testProxy(p) {
+  const say = s => { p.result = s; p.el.textContent = s; }; say("Testing…");
+  const t0 = performance.now(); cooling.delete(p.url);
+  try {
+    const r = await fetchOne(p, "https://example.com/", new AbortController().signal);
+    say(r.ok && /Example Domain/i.test(decode(r.buf, r.type)) ? "Works, " + ((performance.now() - t0) / 1000).toFixed(1) + " s" : "Failed: " + (r.ok ? "wrong content" : "HTTP " + r.status));
+  } catch (e) { say("Failed: " + e.message); }
+}
+$("settings").onclick = () => {
+  $("engine").replaceChildren(...Object.keys(SEARCH_ENGINES).map(k => el("option", { value: k, selected: k === S.engine }, k)));
+  $("optImg").checked = S.images; $("optJs").checked = S.scripts; $("codeBox").hidden = true; drawProxies(); $("dlgSet").showModal();
+};
+$("setClose").onclick = () => $("dlgSet").close();
+$("engine").onchange = () => S.engine = $("engine").value;
+$("optImg").onchange = () => S.images = $("optImg").checked;
+$("optJs").onchange = () => S.scripts = $("optJs").checked;
+$("testAll").onclick = () => S.proxies.forEach(testProxy);
+$("showCode").onclick = () => {
+  const list = S.proxies.map(({ name, url, pagesOnly, headers, note, on }) => ({ name, url, pagesOnly, headers, note, on: on ? undefined : false }));
+  $("code").value = "const PROXIES = " + JSON.stringify(list, null, 2).replace(/</g, "\\u003c") + ";"; $("codeBox").hidden = false; $("code").select();
+  navigator.clipboard && navigator.clipboard.writeText($("code").value).then(() => toast("Copied."), () => toast("Copy the text from the box."));
+};
+$("pxAdd").onsubmit = ev => {
+  ev.preventDefault(); let u = $("pxUrl").value.trim(); $("pxErr").textContent = "";
+  let x; try { x = new URL(u); } catch {}
+  if (!x || x.protocol !== "https:") return $("pxErr").textContent = "The address must start with https://";
+  if (!/\{(url|raw)\}/.test(u)) u += "{url}";
+  if (S.proxies.some(p => p.url === u)) return $("pxErr").textContent = "That proxy is already in the list.";
+  S.proxies.push({ on: true, name: $("pxName").value.trim() || x.hostname, url: u, note: "Added by you." });
+  $("pxName").value = $("pxUrl").value = ""; drawProxies(); paint();
+};
+
+newTab();
+</script>
+</body>
+</html>
